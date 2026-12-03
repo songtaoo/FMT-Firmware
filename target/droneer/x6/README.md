@@ -9,6 +9,19 @@ scons -C target/droneer/x6 -j$(nproc) --vehicle=Multicopter --airframe=1
 
 Outputs are `build/fmt_droneer-x6.elf`, `.bin`, and `.map` beneath this target. The application linker origin is `0x08020000` (128 KiB reserved for the bootloader). The target uses STM32H753II and a 16 MHz HSE. The bundled STM32 libraries are relative symlinks to the existing V6C copy in this repository, so build from a checkout that preserves symlinks.
 
+For a board retaining the Droneer X6 PX4 USB bootloader (board ID 5801), package the current `.bin` for QGroundControl after each rebuild:
+
+```sh
+python3 ~/PX4-Autopilot/Tools/px_mkfw.py \
+  --prototype ~/PX4-Autopilot/boards/droneer/x6/firmware.prototype \
+  --image build/fmt_droneer-x6.bin \
+  --version FMT-1.2.0-bringup --summary FMT-Droneer-X6 \
+  --description FMT-Droneer-X6-experimental-bringup \
+  > build/fmt_droneer-x6.px4
+```
+
+Run this from `target/droneer/x6`. The `.px4` package carries the FMU application only; it does not contain an IO MCU firmware.
+
 ## Physical mapping
 
 | Function | Pins / device | FMT name |
@@ -28,6 +41,8 @@ The selected IMUs are the physical SPI2 and SPI3 parts. The third SPI1 IMU is no
 
 ## Limits before flight or flashing
 
-The build confirms compilation and linking only. The new ICM45686, ICP201xx and RM3100 drivers require real-board readout checks. Validate WHO_AM_I, data-ready timing, stationary gravity, each gyro axis, pressure, compass heading, SD and FRAM access, IO MCU communications, and all eight PWM pins on a bench without propellers. Check the actual MCU marking and bootloader compatibility before programming. PX4's Droneer X6 bootloader declares board ID `5801`; this target does not yet provide a `.px4` package or uploader, and the raw `.bin` must not be treated as an automatically compatible update.
+The build confirms compilation and linking only. The new ICM45686, ICP201xx and RM3100 drivers require real-board readout checks. Validate WHO_AM_I, data-ready timing, stationary gravity, each gyro axis, pressure, compass heading, SD and FRAM access, and all eight FMU PWM pins on a bench without propellers. Check the actual MCU marking and bootloader board ID before programming. The raw `.bin` is for address-aware programmers; use the packaged `.px4` for QGroundControl.
+
+The FMU uses FMTIO packets on USART6. PX4IO firmware on the IO MCU uses a different protocol. Until a compatible FMT IO firmware or PX4IO protocol adapter is provided, the IO-side MAIN outputs and RC input are not functional even if the FMU application starts. No compatible IO firmware image is present in this repository.
 
 ADC channels monitor sensor and auxiliary power rails. There is no confirmed battery voltage/current mapping for FMT, so the battery PMU initialization is disabled. The PB10 heater is also disabled until an ICM45686 temperature callback and control loop are implemented. These are required bring-up items before flight. No hardware test or flash was performed as part of this port.

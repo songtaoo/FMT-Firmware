@@ -32,7 +32,6 @@ MCN_DEFINE(control_output, sizeof(Control_Out_Bus));
 
 /* define parameters */
 static param_t __param_list[] = {
-    PARAM_UINT8_RO(AIRFRAME, AIRFRAME),
     PARAM_FLOAT(MC_VEL_XY_P, 1.4),
     PARAM_FLOAT(MC_VEL_XY_I, 0.2),
     PARAM_FLOAT(MC_VEL_XY_D, 0.05),
@@ -68,7 +67,10 @@ static param_t __param_list[] = {
     PARAM_FLOAT(MC_RATE_D_MAX, 0.2),
     PARAM_FLOAT(MC_RATE_XY_LIM, PI / 2),
     PARAM_FLOAT(MC_RATE_Z_LIM, PI),
+    PARAM_FLOAT(MC_OUT_MAX, 0.9),
+    PARAM_FLOAT(MC_OUT_MIN, 0.1),
     PARAM_FLOAT(MC_HOVER_THRO, 0.5),
+    PARAM_FLOAT(MC_RESPONSIVENESS, 0.5),
 };
 PARAM_GROUP_DEFINE(CONTROL, __param_list);
 
@@ -144,7 +146,10 @@ static void init_parameter(void)
     FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_RATE_D_MAX), &CONTROL_PARAM.MC_RATE_D_MAX));
     FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_RATE_XY_LIM), &CONTROL_PARAM.MC_RATE_XY_LIM));
     FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_RATE_Z_LIM), &CONTROL_PARAM.MC_RATE_Z_LIM));
+    FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_OUT_MAX), &CONTROL_PARAM.MC_OUT_MAX));
+    FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_OUT_MIN), &CONTROL_PARAM.MC_OUT_MIN));
     FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_HOVER_THRO), &CONTROL_PARAM.MC_HOVER_THRO));
+    FMT_CHECK(param_link_variable(PARAM_GET(CONTROL, MC_RESPONSIVENESS), &CONTROL_PARAM.MC_RESPONSIVENESS));
 }
 
 void control_interface_step(uint32_t timestamp)

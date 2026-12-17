@@ -66,6 +66,8 @@ SPI_HandleTypeDef hspi4;
 #define SPI2_CS1_Pin       GPIO_PIN_5
 #define SPI2_CS1_GPIO_Port GPIOH
 #define DRV_USE_SPI3
+#define SPI3_CS2_Pin GPIO_PIN_8
+#define SPI3_CS2_GPIO_Port GPIOI
 #define SPI3_CS1_Pin       GPIO_PIN_4
 #define SPI3_CS1_GPIO_Port GPIOI
 #define DRV_USE_SPI5
@@ -194,8 +196,8 @@ static rt_err_t configure(struct rt_spi_device* device, struct rt_spi_configurat
     hspi->Init.MasterSSIdleness = SPI_MASTER_SS_IDLENESS_00CYCLE;
     hspi->Init.MasterInterDataIdleness = SPI_MASTER_INTERDATA_IDLENESS_00CYCLE;
     hspi->Init.MasterReceiverAutoSusp = SPI_MASTER_RX_AUTOSUSP_DISABLE;
-    hspi->Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
-    hspi->Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
+    hspi->Init.MasterKeepIOState = hspi->Instance == SPI2
+        ? SPI_MASTER_KEEP_IO_STATE_ENABLE : SPI_MASTER_KEEP_IO_STATE_DISABLE;
     hspi->Init.IOSwap = SPI_IO_SWAP_DISABLE;
     hspi->Init.TIMode = SPI_TIMODE_DISABLE;
 
@@ -271,13 +273,20 @@ static rt_uint32_t transfer(struct rt_spi_device* device, struct rt_spi_message*
     while (HAL_SPI_GetState(hspi) != HAL_SPI_STATE_READY)
         ;
 #else
-    // Use blocking mode
+    /* The SPI core treats zero bytes as an error. On failure it may
+     * skip the second half of a transaction, so always release CS here. */
+    uint32_t timeout = (hspi->Instance == SPI2 || hspi->Instance == SPI3) ? 10U : 50U;
+    HAL_StatusTypeDef status = HAL_ERROR;
     if (message->send_buf && message->recv_buf) {
-        HAL_SPI_TransmitReceive(hspi, (uint8_t*)message->send_buf, (uint8_t*)message->recv_buf, size, HAL_MAX_DELAY);
+        status = HAL_SPI_TransmitReceive(hspi, (uint8_t*)message->send_buf, (uint8_t*)message->recv_buf, size, timeout);
     } else if (message->send_buf) {
-        HAL_SPI_Transmit(hspi, (uint8_t*)message->send_buf, size, HAL_MAX_DELAY);
+        status = HAL_SPI_Transmit(hspi, (uint8_t*)message->send_buf, size, timeout);
     } else if (message->recv_buf) {
-        HAL_SPI_Receive(hspi, (uint8_t*)message->recv_buf, size, HAL_MAX_DELAY);
+        status = HAL_SPI_Receive(hspi, (uint8_t*)message->recv_buf, size, timeout);
+    }
+    if (status != HAL_OK) {
+        HAL_GPIO_WritePin(stm32_spi_cs->GPIOx, stm32_spi_cs->GPIO_Pin, GPIO_PIN_SET);
+        return 0;
     }
 #endif
 
@@ -497,7 +506,7 @@ rt_err_t drv_spi_init(void)
 #endif
 
 #ifdef DRV_USE_SPI2
-    /* Configure SPI2 - Mode 0 (CPOL=0, CPHA=0) */
+    /* Configure SPI2 - Mode 3, PLL1Q / 64 = 1.875 MHz */
     hspi2.Instance = SPI2;
     hspi2.Init.Mode = SPI_MODE_MASTER;
     hspi2.Init.Direction = SPI_DIRECTION_2LINES;
@@ -518,7 +527,7 @@ rt_err_t drv_spi_init(void)
     hspi2.Init.MasterSSIdleness = SPI_MASTER_SS_IDLENESS_00CYCLE;
     hspi2.Init.MasterInterDataIdleness = SPI_MASTER_INTERDATA_IDLENESS_00CYCLE;
     hspi2.Init.MasterReceiverAutoSusp = SPI_MASTER_RX_AUTOSUSP_DISABLE;
-    hspi2.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
+    hspi2.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_ENABLE;
     hspi2.Init.IOSwap = SPI_IO_SWAP_DISABLE;
 
     /* register SPI2 bus */
@@ -576,7 +585,7 @@ rt_err_t drv_spi_init(void)
     hspi3.Init.MasterSSIdleness = SPI_MASTER_SS_IDLENESS_00CYCLE;
     hspi3.Init.MasterInterDataIdleness = SPI_MASTER_INTERDATA_IDLENESS_00CYCLE;
     hspi3.Init.MasterReceiverAutoSusp = SPI_MASTER_RX_AUTOSUSP_DISABLE;
-    hspi3.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
+    hspi3.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_ENABLE;
     hspi3.Init.IOSwap = SPI_IO_SWAP_DISABLE;
 
     /* register SPI3 bus */
@@ -610,6 +619,31 @@ rt_err_t drv_spi_init(void)
         }
     }
     #endif
+    #ifdef SPI3_CS2_Pin
+    /* attach spi_device_2 to spi3 */
+    {
+        static struct rt_spi_device rt_spi_device_2;
+        static struct stm32_spi_cs stm32_spi_cs_2;
+
+        stm32_spi_cs_2.GPIOx = SPI3_CS2_GPIO_Port;
+        stm32_spi_cs_2.GPIO_Pin = SPI3_CS2_Pin;
+
+        __HAL_RCC_GPIOI_CLK_ENABLE();
+
+        GPIO_InitStruct.Pin = SPI3_CS2_Pin;
+        GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+        GPIO_InitStruct.Pull = GPIO_PULLUP;
+        GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
+        HAL_GPIO_Init(SPI3_CS2_GPIO_Port, &GPIO_InitStruct);
+
+        HAL_GPIO_WritePin(SPI3_CS2_GPIO_Port, SPI3_CS2_Pin, GPIO_PIN_SET);
+
+        ret = rt_spi_bus_attach_device(&rt_spi_device_2, "spi3_dev2", "spi3", (void*)&stm32_spi_cs_2);
+        if (ret != RT_EOK) {
+            return ret;
+        }
+    }
+    #endif
 #endif
 
 #ifdef DRV_USE_SPI5
@@ -634,7 +668,7 @@ rt_err_t drv_spi_init(void)
     hspi5.Init.MasterSSIdleness = SPI_MASTER_SS_IDLENESS_00CYCLE;
     hspi5.Init.MasterInterDataIdleness = SPI_MASTER_INTERDATA_IDLENESS_00CYCLE;
     hspi5.Init.MasterReceiverAutoSusp = SPI_MASTER_RX_AUTOSUSP_DISABLE;
-    hspi5.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
+    hspi5.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_ENABLE;
     hspi5.Init.IOSwap = SPI_IO_SWAP_DISABLE;
 
     /* register SPI5 bus */
@@ -654,6 +688,7 @@ rt_err_t drv_spi_init(void)
 
         __HAL_RCC_GPIOG_CLK_ENABLE();
 
+        HAL_GPIO_WritePin(SPI5_CS1_GPIO_Port, SPI5_CS1_Pin, GPIO_PIN_SET);
         GPIO_InitStruct.Pin = SPI5_CS1_Pin;
         GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
         GPIO_InitStruct.Pull = GPIO_PULLUP;

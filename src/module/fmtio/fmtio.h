@@ -23,6 +23,9 @@
 extern "C" {
 #endif
 
+#ifdef FMT_X6_MAIN_TEST
+bool fmtio_test_link(void);
+#endif
 fmt_err_t fmtio_init(const char* dev_name);
 void fmtio_loop(void);
 void fmtio_suspend_comm(uint8_t suspend);

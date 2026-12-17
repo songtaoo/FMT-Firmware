@@ -125,7 +125,11 @@
 /*!< Uncomment the following line if you need to relocate your vector Table in
      Internal SRAM. */
 /* #define VECT_TAB_SRAM */
-#define VECT_TAB_OFFSET  0x1000 /*!< Vector Table base offset field. 
+#ifdef FMT_IO_STANDALONE
+#define VECT_TAB_OFFSET  0x0000
+#else
+#define VECT_TAB_OFFSET  0x1000
+#endif /*!< Vector Table base offset field.
                                   This value must be a multiple of 0x200. */
 
 

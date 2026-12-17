@@ -42,6 +42,21 @@
 
 /* SDMMC2 */
 extern SD_HandleTypeDef hsd2;
+unsigned sd_idle[2], sd_fail_cmd[2], sd_busy_ms;
+uint32_t __real_SDMMC_CmdSelDesel(SDMMC_TypeDef *, uint32_t);
+/* CMD7 uses R1b. Wait for the card to release DAT0 before CMD16. */
+uint32_t __wrap_SDMMC_CmdSelDesel(SDMMC_TypeDef *sd, uint32_t addr)
+{
+    uint32_t rc = __real_SDMMC_CmdSelDesel(sd, addr);
+    if (sd == SDMMC2 && addr && rc == SDMMC_ERROR_NONE) {
+        for (sd_busy_ms = 0; sd_busy_ms < 250; sd_busy_ms++) {
+            rt_thread_mdelay(1);
+            if (GPIOB->IDR & GPIO_PIN_14)
+                break;
+        }
+    }
+    return rc;
+}
 
 static struct sd_device sd0_dev;
 
@@ -223,18 +238,35 @@ static rt_err_t init(sd_dev_t sd)
 
     RT_ASSERT(sd_handle != RT_NULL);
 
-    hsd2.Instance = SDMMC2;
-    hsd2.Init.ClockEdge = SDMMC_CLOCK_EDGE_RISING;
-    hsd2.Init.ClockPowerSave = SDMMC_CLOCK_POWER_SAVE_DISABLE;
-    hsd2.Init.BusWide = SDMMC_BUS_WIDE_4B;
-    hsd2.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_DISABLE;
-    hsd2.Init.ClockDiv = 0;
-    // hsd2.Init.TranceiverPresent = SDMMC_TRANSCEIVER_NOT_PRESENT;
-    if (HAL_SD_Init(&hsd2) != HAL_OK) {
-        return RT_ERROR;
+    /* Isolate all six signals before cycling TF_VDD on warm restarts. */
+    for (int pass = 0; pass < 2; ++pass) {
+        __HAL_RCC_GPIOB_CLK_ENABLE();
+        __HAL_RCC_GPIOD_CLK_ENABLE();
+        __HAL_RCC_GPIOG_CLK_ENABLE();
+        __HAL_RCC_SDMMC2_FORCE_RESET();
+        HAL_GPIO_DeInit(GPIOB, GPIO_PIN_4 | GPIO_PIN_14 | GPIO_PIN_15);
+        HAL_GPIO_DeInit(GPIOD, GPIO_PIN_6 | GPIO_PIN_7);
+        HAL_GPIO_DeInit(GPIOG, GPIO_PIN_11);
+        HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+        rt_thread_mdelay(100);
+        HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+        rt_thread_mdelay(200);
+        GPIO_InitTypeDef input = { .Pin = GPIO_PIN_14 | GPIO_PIN_15,
+            .Mode = GPIO_MODE_INPUT, .Pull = GPIO_PULLUP };
+        HAL_GPIO_Init(GPIOB, &input);
+        rt_thread_mdelay(2);
+        sd_idle[pass] = (GPIOB->IDR >> 14) & 3U;
+        __HAL_RCC_SDMMC2_RELEASE_RESET();
+        hsd2 = (SD_HandleTypeDef){0};
+        hsd2.Instance = SDMMC2;
+        hsd2.Init.ClockEdge = pass ? SDMMC_CLOCK_EDGE_FALLING : SDMMC_CLOCK_EDGE_RISING;
+        hsd2.Init.BusWide = pass ? SDMMC_BUS_WIDE_1B : SDMMC_BUS_WIDE_4B;
+        hsd2.Init.ClockDiv = pass ? 30 : 8;
+        if (HAL_SD_Init(&hsd2) == HAL_OK)
+            return RT_EOK;
+        sd_fail_cmd[pass] = SDMMC2->CMD & 63U;
     }
-
-    return RT_EOK;
+    return RT_ERROR;
 }
 
 static rt_err_t write_disk(sd_dev_t sd, rt_uint8_t* buffer, rt_uint32_t sector, rt_uint32_t count)
@@ -263,7 +295,10 @@ static rt_err_t write_disk(sd_dev_t sd, rt_uint8_t* buffer, rt_uint32_t sector, 
     }
 
     err = sdio_wait_complete(sd, &status);
-    if ((err == RT_EOK) && (status & EVENT_TX_CPLT)) {
+    /* ERROR/ABORT also wake the waiter, without completing the block. */
+    if (err == RT_EOK && status != EVENT_TX_CPLT)
+        err = -RT_EIO;
+    if (err == RT_EOK) {
         /* block until SDIO IP is ready or a timeout occur */
         uint32_t start = systime_now_ms();
         uint32_t now;
@@ -307,7 +342,10 @@ static rt_err_t read_disk(sd_dev_t sd, rt_uint8_t* buffer, rt_uint32_t sector, r
     }
 
     err = sdio_wait_complete(sd, &status);
-    if ((err == RT_EOK) && (status & EVENT_RX_CPLT)) {
+    /* ERROR/ABORT also wake the waiter, without completing the block. */
+    if (err == RT_EOK && status != EVENT_RX_CPLT)
+        err = -RT_EIO;
+    if (err == RT_EOK) {
         /* block until SDIO IP is ready or a timeout occur */
         uint32_t start = systime_now_ms();
         uint32_t now;

@@ -32,7 +32,6 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 UART_HandleTypeDef huart3;
 UART_HandleTypeDef huart6;
-PCD_HandleTypeDef hpcd_USB_OTG_FS;
 TIM_HandleTypeDef htim6;
 
 static uint32_t HAL_RCC_FDCAN_CLK_ENABLED = 0;

@@ -622,7 +622,7 @@ def DefineGroup(name, src, depend, **parameters):
     group['path'] = group_path
     if type(src) == type([]):
         # remove duplicate elements from list
-        src = list(set(src))
+        src = sorted(set(src), key=str)  # deterministic order for embedded IO CRC
         group['src'] = File(src)
     else:
         group['src'] = src

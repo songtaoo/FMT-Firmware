@@ -171,8 +171,13 @@ SECTIONS
     {
         . = ALIGN(4);
         *(.sram_dma*)
-        . = ALIGN(4);
+        . = ALIGN(32);
+        /* RT-Thread must not allocate either DMA pool as heap. */
+        __heap_start = .;
     } > SRAMD1
+
+    ASSERT(__heap_start >= _estack, "heap overlaps stack")
+    ASSERT(__heap_start < ORIGIN(SRAMD1) + LENGTH(SRAMD1), "no heap space")
 
     /* Ethernet DMA Descriptors (D2 Domain) */
     .RxDecripSection (NOLOAD) : { *(.RxDecripSection) } > RxDecripSection

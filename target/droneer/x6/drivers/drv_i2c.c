@@ -176,8 +176,8 @@ static void i2c4_hw_init(void)
     LL_I2C_DisableGeneralCall(I2C4);
     LL_I2C_EnableClockStretching(I2C4);
     I2C_InitStruct.PeripheralMode = LL_I2C_MODE_I2C; /* Fast mode (400 kHz) */
-    /* Timing for PCLK4=120MHz */
-    I2C_InitStruct.Timing = 0x00B03FDB;
+    /* Conservative internal bus timing at PCLK4=120 MHz. */
+    I2C_InitStruct.Timing = 0x50B05A67;
     I2C_InitStruct.AnalogFilter = LL_I2C_ANALOGFILTER_ENABLE;
     I2C_InitStruct.DigitalFilter = 0;
     I2C_InitStruct.OwnAddress1 = 0;
@@ -227,6 +227,7 @@ static void i2c_flush_TXDR(I2C_TypeDef* I2Cx)
     }
 }
 
+unsigned x6_i2c4_fault[2];
 static rt_size_t i2c_master_transfer(
     struct rt_i2c_bus* bus, rt_uint16_t slave_addr, struct rt_i2c_msg msgs[], rt_uint32_t num)
 {
@@ -288,6 +289,9 @@ static rt_size_t i2c_master_transfer(
     }
 
 _stop:
+    if (stm32_i2c->I2C == I2C4 && bus_error_happened &&
+        ((slave_addr >> 1) == 0x63 || (slave_addr >> 1) == 0x64))
+        x6_i2c4_fault[(slave_addr >> 1) - 0x63] = I2C4->ISR;
     if (!LL_I2C_IsActiveFlag_NACK(stm32_i2c->I2C)) {
         LL_I2C_HandleTransfer(
             stm32_i2c->I2C, slave_addr, LL_I2C_ADDRESSING_MODE_7BIT, 0, LL_I2C_MODE_SOFTEND, LL_I2C_GENERATE_STOP);
@@ -325,8 +329,10 @@ static struct stm32_i2c_bus stm32_i2c4 = { .parent.ops = &i2c_bus_ops, .I2C = I2
 /* i2c device instances */
 static struct rt_i2c_device i2c1_dev1 = { .slave_addr = IST8310_ADDRESS, .flags = 0 };
 static struct rt_i2c_device i2c1_dev2 = { .slave_addr = NCP5623C_ADDRESS, .flags = 0 };
+static struct rt_i2c_device i2c2_baro = { .slave_addr = 0x63 };
 static struct rt_i2c_device i2c2_dev1 = { .slave_addr = MS4525_ADDRESS, .flags = 0 };
 static struct rt_i2c_device i2c4_dev1 = { .slave_addr = 0x20, .flags = 0 }; /* RM3100 */
+static struct rt_i2c_device baro_alt = { .slave_addr = 0x64 };
 static struct rt_i2c_device i2c4_dev2 = { .slave_addr = 0x63, .flags = 0 }; /* ICP201xx */
 
 rt_err_t drv_i2c_init(void)
@@ -344,8 +350,10 @@ rt_err_t drv_i2c_init(void)
     /* attach i2c devices */
     RT_TRY(rt_i2c_bus_attach_device(&i2c1_dev1, "i2c1_dev1", "i2c1", RT_NULL));
     RT_TRY(rt_i2c_bus_attach_device(&i2c1_dev2, "i2c1_dev2", "i2c1", RT_NULL));
+    RT_TRY(rt_i2c_bus_attach_device(&i2c2_baro, "i2c2_baro", "i2c2", RT_NULL));
     RT_TRY(rt_i2c_bus_attach_device(&i2c2_dev1, "i2c2_dev1", "i2c2", RT_NULL));
     RT_TRY(rt_i2c_bus_attach_device(&i2c4_dev1, "i2c4_dev1", "i2c4", RT_NULL));
+    RT_TRY(rt_i2c_bus_attach_device(&baro_alt, "baro_alt", "i2c4", RT_NULL));
     RT_TRY(rt_i2c_bus_attach_device(&i2c4_dev2, "i2c4_dev2", "i2c4", RT_NULL));
     return RT_EOK;
 }

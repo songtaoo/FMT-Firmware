@@ -21,12 +21,19 @@
 
 MCN_DEFINE(bat_status, sizeof(struct battery_status));
 
+#ifndef FMT_DEFAULT_BAT_V_DIV
+#define FMT_DEFAULT_BAT_V_DIV 1.0
+#endif
+#ifndef FMT_DEFAULT_BAT_A_PER_V
+#define FMT_DEFAULT_BAT_A_PER_V 1.0
+#endif
+
 /* define parameters */
 static param_t __param_list[] = {
     /* Battery Voltage Divider */
-    PARAM_FLOAT(BAT_V_DIV, 1.0),
+    PARAM_FLOAT(BAT_V_DIV, FMT_DEFAULT_BAT_V_DIV),
     /* Battery Current Ampere per Volt */
-    PARAM_FLOAT(BAT_A_PER_V, 1.0),
+    PARAM_FLOAT(BAT_A_PER_V, FMT_DEFAULT_BAT_A_PER_V),
     /* Battery Cells Number */
     PARAM_UINT8(BAT_N_CELLS, 0),
     /* Battery Capacity */

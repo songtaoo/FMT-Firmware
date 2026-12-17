@@ -22,6 +22,9 @@
 
 FMT_Error interface_init(void);
 void interface_listen(void);
+#ifdef FMT_IO_DRONEER_X6
+void interface_check_failsafe(void);
+#endif
 FMT_Error send_io_cmd(uint8_t code, void* data, uint16_t len);
 uint8_t sync_finish(void);
 uint16_t fmt_get_rc_proto(void);

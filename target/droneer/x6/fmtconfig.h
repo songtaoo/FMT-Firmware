@@ -16,6 +16,7 @@
 
 #ifndef FMTCONFIG_H__
 #define FMTCONFIG_H__
+#define FMT_X6_MAIN_TEST
 
 // #define FMT_USING_CHECKED
 

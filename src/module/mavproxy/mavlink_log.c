@@ -20,7 +20,9 @@
 #include "module/mavproxy/mavproxy.h"
 
 #define MAVLOG_ROOT_DIR     "/log"
+#ifndef MAVLOG_MAX_FILE_NUM
 #define MAVLOG_MAX_FILE_NUM 256
+#endif
 #define MAVLOG_MAX_PATH_LEN 100
 
 typedef struct {

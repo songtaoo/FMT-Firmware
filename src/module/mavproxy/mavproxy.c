@@ -21,7 +21,9 @@
 
 #define MAVPROXY_INTERVAL            1
 #define MAX_PERIOD_MSG_QUEUE_SIZE    25
+#ifndef MAX_IMMEDIATE_MSG_QUEUE_SIZE
 #define MAX_IMMEDIATE_MSG_QUEUE_SIZE 20
+#endif
 #define MAVPROXY_BUFFER_SIZE         1024
 #define MAVPROXY_UNSET_CHAN          0xFF
 #define MAX_DUMP_MSG_COUNT           20

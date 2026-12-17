@@ -18,12 +18,18 @@
 #include "ppm_decoder.h"
 #include "pwm.h"
 #include "sbus.h"
+#include "time.h"
 #include "usart.h"
 #include <stdlib.h>
 #include <string.h>
 
 static struct IOPacket rx_pkt, tx_pkt;
 static uint8_t _recv_sync = 0;
+#ifdef FMT_IO_DRONEER_X6
+#define ACTUATOR_TIMEOUT_MS 500U
+static uint32_t last_actuator_ms;
+static uint8_t actuators_enabled;
+#endif
 IO_RCConfig rc_config = {
     .protocol = 1,
     .sample_time = 0.05
@@ -97,16 +103,49 @@ FMT_Error handle_rx_packet(struct IOPacket* pkt)
     } break;
 
     case IO_CODE_W_ACTUATOR: {
+#ifdef FMT_IO_DRONEER_X6
+        if (pkt->len < sizeof(uint16_t)) {
+            return SYS_EINVAL;
+        }
+#endif
         uint16_t chan_mask = *(uint16_t*)pkt->data;
         uint16_t* value = (uint16_t*)&pkt->data[2];
 
+#ifdef FMT_IO_DRONEER_X6
+        if (chan_mask & ~0x00ffU) {
+            return SYS_EINVAL;
+        }
+        uint8_t count = 0;
+        for (uint8_t i = 0; i < 8; i++) {
+            count += (chan_mask >> i) & 1U;
+        }
+        if (pkt->len != sizeof(uint16_t) * (count + 1U)) {
+            return SYS_EINVAL;
+        }
+#endif
+
         handle_motor_pkt(chan_mask, value);
+#ifdef FMT_IO_DRONEER_X6
+        last_actuator_ms = time_nowMs();
+#endif
     } break;
 
     case IO_CODE_CTRL_ACTUATOR: {
+#ifdef FMT_IO_DRONEER_X6
+        if (pkt->len < 1U) {
+            return SYS_EINVAL;
+        }
+#endif
         int enable = pkt->data[0];
 
         pwm_configure(PWM_CMD_ENABLE, &enable);
+#ifdef FMT_IO_DRONEER_X6
+        if (enable && !actuators_enabled) {
+            /* Allow the first PWM frame to arrive after the arm command. */
+            last_actuator_ms = time_nowMs();
+        }
+        actuators_enabled = (enable != 0);
+#endif
     } break;
 
     case IO_CODE_CONFIG_ACTUATOR: {
@@ -139,6 +178,23 @@ FMT_Error handle_rx_packet(struct IOPacket* pkt)
         rc_config = new_config;
     } break;
 
+#if defined(FMT_IO_DRONEER_X6) && !defined(FMT_IO_STANDALONE)
+    case 0x09: { /* Report CRC of the full PX4IOv2 application region. */
+        if (pkt->len || actuators_enabled) return SYS_EINVAL;
+        static uint32_t crc;
+        static uint8_t ready;
+        if (!ready) {
+            const uint8_t *app = (const uint8_t *)0x08001000U;
+            for (unsigned i = 0; i < 61440; ++i) {
+                crc ^= app[i];
+                for (unsigned j = 0; j < 8; ++j)
+                    crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+            }
+            ready = 1;
+        }
+        send_io_cmd(0x09, &crc, sizeof(crc));
+    } break;
+#endif
     case IO_CODE_DBG_TEXT: {
         char recv_str[IO_BUFFER_SIZE];
 
@@ -168,6 +224,19 @@ void interface_listen(void)
         }
     }
 }
+
+#ifdef FMT_IO_DRONEER_X6
+void interface_check_failsafe(void)
+{
+    if (actuators_enabled &&
+        (uint32_t)(time_nowMs() - last_actuator_ms) > ACTUATOR_TIMEOUT_MS) {
+        int disable = 0;
+        pwm_configure(PWM_CMD_ENABLE, &disable);
+        actuators_enabled = 0;
+        _recv_sync = 0;
+    }
+}
+#endif
 
 FMT_Error interface_init(void)
 {

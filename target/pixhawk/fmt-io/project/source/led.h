@@ -20,7 +20,16 @@
 #include "stm32f10x.h"
 #include "board_config.h"
 
-#ifdef CUBEPILOT
+#if defined(FMT_IO_DRONEER_X6)
+
+/* X6 has a blue LED on PB13 and a green LED on PB15. The logical RED
+ * indication uses the green LED because there is no red IO LED. */
+#define LED_PORT        GPIOB
+#define LED_BLUE_PIN    GPIO_Pin_13
+#define LED_RED_PIN     GPIO_Pin_15
+#define LED_RCC         RCC_APB2Periph_GPIOB
+
+#elif defined(CUBEPILOT)
 
 #define LED_PORT		GPIOB
 #define LED_BLUE_PIN	GPIO_Pin_13

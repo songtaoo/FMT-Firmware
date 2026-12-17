@@ -53,10 +53,74 @@ static void show_get_usage(void)
     SHELL_OPTION("-c, --channel", "Selected channel in hex, e.g, f means channel 1 to channel 4.");
 }
 
+#ifdef FMT_X6_MAIN_TEST
+#include "module/config/actuator_config.h"
+#include "module/fmtio/fmtio.h"
+#include <string.h>
+
+/* main_out cannot read back PWM. Never replay an uninitialized value. */
+static rt_size_t x6_main_write(actuator_dev_t dev, uint16_t mask, const uint16_t* value, rt_size_t size)
+{
+    actuator_mapping* maps = actuator_toml_get_mapping_list();
+    for (int i = 0; i < actuator_toml_get_mapping_num(); ++i) {
+        if (!strcmp(maps[i].to, "main_out")) {
+            printf("MAIN already mapped, refusing manual test\n");
+            return 0;
+        }
+    }
+    if (size != 1 || !(mask & dev->chan_mask) || (mask & (mask - 1)) ||
+        dev->config.protocol != ACT_PROTOCOL_PWM || dev->config.pwm_config.pwm_freq != 50) {
+        printf("Select one 50 Hz MAIN channel\n");
+        return 0;
+    }
+    if (!fmtio_test_link()) {
+        printf("FMTIO hello timeout, no output requested\n");
+        return 0;
+    }
+    FMS_Out_Bus state;
+    rt_device_t port = &dev->parent;
+    rt_size_t sent = 0;
+    syscmd_flush();
+    printf("MAIN group test: any key stops, max 3 s\n");
+    uint32_t started = rt_tick_get();
+    uint32_t previous = 0;
+    for (int i = 0; i <= 150; ++i) {
+        if ((uint32_t)(rt_tick_get() - started) >= 3U * RT_TICK_PER_SECOND)
+            break;
+        if (syscmd_has_input()) {
+            syscmd_flush();
+            break;
+        }
+        if (mcn_copy_from_hub(MCN_HUB(fms_output), &state) != FMT_EOK ||
+            state.status != VehicleStatus_Disarm || (i && previous == state.timestamp)) {
+            printf("Stopped: disarmed status unavailable or stale\n");
+            sent = 0;
+            break;
+        }
+        previous = state.timestamp;
+        if (i == 1 && rt_device_control(port, ACT_CMD_CHANNEL_ENABLE, NULL) != RT_EOK)
+            break;
+        if (i && (sent = rt_device_write(port, mask, value, size)) != size)
+            break;
+        systime_msleep(20);
+    }
+    if (rt_device_control(port, ACT_CMD_CHANNEL_DISABLE, NULL) != RT_EOK) {
+        printf("MAIN disable send failed, disconnect servo power\n");
+        return 0;
+    }
+    printf("MAIN disable sent (no PWM readback)\n");
+    return sent;
+}
+#endif
+
 static rt_size_t act_device_write(actuator_dev_t act_dev, rt_uint16_t chan_sel, const rt_uint16_t* chan_val, rt_size_t size)
 {
     rt_size_t ret = size;
     uint16_t chan_old_val[ACT_CHAN_NUM];
+#ifdef FMT_X6_MAIN_TEST
+    if (&act_dev->parent == rt_device_find("main_out"))
+        return x6_main_write(act_dev, chan_sel, chan_val, size);
+#endif
 
     syscmd_flush();
 
@@ -198,7 +262,7 @@ static int set(int argc, struct optparse options)
             chan_val[i] = val;
         }
 
-        act_device_write(dev, chan_sel, chan_val, 16);
+        if (!act_device_write(dev, chan_sel, chan_val, 16)) return EXIT_FAILURE;
     } else {
         uint8_t index = 0;
         for (int i = 0; i < 16; i++) {
@@ -217,7 +281,7 @@ static int set(int argc, struct optparse options)
             }
         }
 
-        act_device_write(dev, chan_sel, chan_val, index);
+        if (!act_device_write(dev, chan_sel, chan_val, index)) return EXIT_FAILURE;
     }
 
     return EXIT_SUCCESS;

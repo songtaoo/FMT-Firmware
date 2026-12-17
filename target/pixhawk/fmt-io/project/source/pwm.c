@@ -225,6 +225,14 @@ uint8_t pwm_configure(uint8_t cmd, void* args)
         } else {
             // float pwm[] = { 0, 0, 0, 0, 0, 0, 0, 0 };
             // pwm_write(pwm, PWM_CHAN_ALL);
+#ifdef FMT_IO_DRONEER_X6
+            /* Latch zero before freezing the timers, even mid-pulse. */
+            float off[MAX_PWM_CHAN] = { 0 };
+            pwm_write(off, PWM_CHAN_ALL);
+            TIM_GenerateEvent(TIM2, TIM_EventSource_Update);
+            TIM_GenerateEvent(TIM3, TIM_EventSource_Update);
+            TIM_GenerateEvent(TIM4, TIM_EventSource_Update);
+#endif
             TIM_Cmd(TIM2, DISABLE);
             TIM_Cmd(TIM4, DISABLE);
             TIM_Cmd(TIM3, DISABLE);

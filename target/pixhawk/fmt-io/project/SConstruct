@@ -7,7 +7,7 @@ RTT_ROOT = os.path.normpath(os.getcwd() + '/..')
 sys.path = sys.path + [os.path.join(RTT_ROOT, 'tools')]
 from building import *
 
-TARGET = 'fmt_io.' + rtconfig.TARGET_EXT
+TARGET = rtconfig.TARGET_NAME + '.' + rtconfig.TARGET_EXT
 
 env = Environment(tools = ['mingw'],
 	AS = rtconfig.AS, ASFLAGS = rtconfig.AFLAGS,

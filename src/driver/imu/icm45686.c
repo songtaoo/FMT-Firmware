@@ -71,6 +71,12 @@ RT_WEAK void icm45686_rotate_to_frd(float data[3], uint8_t dev_id)
     (void)dev_id;
 }
 
+RT_WEAK void icm45686_fifo_temperature(uint8_t id, int16_t raw)
+{
+    (void)id;
+    (void)raw;
+}
+
 static int32_t signed20(uint8_t msb, uint8_t lsb, uint8_t low_nibble)
 {
     uint32_t value = ((uint32_t)msb << 12) | ((uint32_t)lsb << 4) | low_nibble;
@@ -152,6 +158,8 @@ static rt_err_t read_fifo(icm45686_t* ctx)
     if (sample == RT_NULL) {
         return RT_ERROR;
     }
+
+    icm45686_fifo_temperature(ctx->id, (int16_t)(sample[13] | ((uint16_t)sample[14] << 8)));
 
     /* The 20-bit FIFO is little-endian. The extension byte contains the
        accel nibble in bits 7:4 and gyro nibble in bits 3:0. */

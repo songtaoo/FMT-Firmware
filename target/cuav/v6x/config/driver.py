@@ -1,0 +1,15 @@
+# Modify this file to decide which drivers are compiled
+
+DRIVERS = [
+    'airspeed/ms4525.c',
+    'barometer/icp201xx.c',
+    'gps/gps_ubx.c',
+    'gps/gps_nmea.c',
+    'imu/icm42688p.c',
+    'imu/bmi088.c',
+    'mag/rm3100_i2c.c',
+    'mtd/ramtron.c',
+    'vision_flow/mtf_01.c',
+]
+
+DRIVERS_CPPPATH = []

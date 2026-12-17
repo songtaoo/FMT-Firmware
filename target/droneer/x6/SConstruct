@@ -38,12 +38,39 @@ AddOption('--sim',
                 default = 'None',
                 help = 'Specify the simulation mode')
 
+AddOption('--ins', dest='ins', type='choice', choices=['cf_ins', 'px4_ecl'],
+          default=None, help='Navigation estimator (default: model preset)')
+ins = GetOption('ins')
+if ins and (GetOption('sim') == 'HIL' or GetOption('vehicle') != 'Multicopter'):
+    print('Explicit --ins is supported for non-HIL Multicopter only')
+    Exit(1)
+auto_io = GetOption('vehicle') == 'Multicopter' and GetOption('sim') == 'None'
+if auto_io and not GetOption('clean') and not GetOption('no_exec') and not GetOption('help'):
+    import subprocess
+    subprocess.check_call(['bash', os.path.join(FMU_ROOT, 'docs/X6/build.sh'), 'io-header'])
+suffix = ''
+if GetOption('vehicle') == 'Multicopter' and GetOption('airframe') != 1:
+    if not 1 <= GetOption('airframe') <= 8:
+        print('Multicopter airframe must be 1..8')
+        Exit(1)
+    suffix = '-af%d' % GetOption('airframe')
+if ins == 'px4_ecl':
+    suffix += '-ecl'
+if suffix:
+    base = 'fmt_' + rtconfig.BOARD
+    TARGET = TARGET.replace(base, base + suffix)
+    rtconfig.LFLAGS = rtconfig.LFLAGS.replace(base + '.map', base + suffix + '.map')
+    rtconfig.POST_ACTION = rtconfig.POST_ACTION.replace(base + '.bin', base + suffix + '.bin')
+
 env = Environment(tools=['mingw'],
                   AS=rtconfig.AS, ASFLAGS=rtconfig.AFLAGS,
                   CC=rtconfig.CC, CFLAGS=rtconfig.CFLAGS,
                   AR=rtconfig.AR, ARFLAGS='-rc',
                   CXX=rtconfig.CXX, CXXFLAGS=rtconfig.CXXFLAGS,
                   LINK=rtconfig.LINK, LINKFLAGS=rtconfig.LFLAGS)
+
+if auto_io:
+    env.Append(CPPDEFINES=['FMT_X6_AUTO_IO'])
 
 # set VEHICLE_TYPE macro for low-level usage
 env.Append(CPPDEFINES = [('VEHICLE_TYPE', GetOption('vehicle'))])

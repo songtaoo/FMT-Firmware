@@ -47,14 +47,17 @@
 // Hardware Drivers
 #include "drv_adc.h"
 #include "drv_fdcan.h"
+#include "drv_pwm.h"
 #include "drv_gpio.h"
 #include "drv_i2c.h"
-#include "drv_pwm.h"
+
 #include "drv_sdio.h"
 #include "drv_spi.h"
 #include "drv_systick.h"
 #include "drv_usart.h"
 #include "hal/i2c/i2c.h"
+#include "hal/spi/spi.h"
+#include "hal/barometer/barometer.h"
 #include "led.h"
 #include "stm32h7xx_ll_i2c.h"
 #include "usbd/drv_usbd_cdc.h"
@@ -69,33 +72,19 @@
 #include "driver/vision_flow/mtf_01.h"
 
 // System Init
-#include "module/log/boot_log.h"
 #include "module/param/param.h"
 #include "module/system/systime.h"
 #ifdef FMT_USING_SIH
     #include "model/plant/plant_interface.h"
 #endif
 
-#define MATCH(a, b)     (strcmp(a, b) == 0)
-#define SYS_CONFIG_FILE "/sys/sysconfig.toml"
-#define SYS_INIT_SCRIPT "/sys/init.sh"
-
-// Mount Table
-static const struct dfs_mount_tbl mnt_table[] = {
-    { "sd0", "/", "elm", 0, NULL },
-    /* FRAM (mtdblk0) is NOT mounted as filesystem.
-     * It is used for direct parameter backup storage.
-     * Parameters are automatically backed up to FRAM when saved to SD card,
-     * and loaded from FRAM if SD card fails to load. */
-    { NULL } /* NULL indicate the end */
-};
-
-/* Empty mount table for fallback when SD card fails */
 const struct dfs_mount_tbl mnt_table_empty[] = {
     { NULL }
 };
 
 void SystemClock_Config(void);
+fmt_err_t x6_heater_init(void);
+int x6_temp_centi(unsigned id);
 void PeriphCommonClock_Config(void);
 void Error_Handler(void);
 
@@ -205,6 +194,24 @@ static void EnableSensorPower(void)
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
 
+    /* Keep the ICM deselected throughout sensor power-up and SPI setup. */
+    __HAL_RCC_GPIOH_CLK_ENABLE();
+    HAL_GPIO_WritePin(SPI2_CS1_GPIO, SPI2_CS1_PIN, GPIO_PIN_SET);
+    GPIO_InitStruct.Pin = SPI2_CS1_PIN;
+    HAL_GPIO_Init(SPI2_CS1_GPIO, &GPIO_InitStruct);
+
+    HAL_GPIO_WritePin(SPI3_CS1_GPIO, SPI3_CS1_PIN | GPIO_PIN_8, GPIO_PIN_SET);
+    GPIO_InitStruct.Pin = SPI3_CS1_PIN | GPIO_PIN_8;
+    HAL_GPIO_Init(SPI3_CS1_GPIO, &GPIO_InitStruct);
+    /* Select 3.3 V PWM level. */
+    HAL_GPIO_WritePin(GPIOG, GPIO_PIN_6, GPIO_PIN_RESET);
+    GPIO_InitStruct.Pin = GPIO_PIN_6;
+    HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+
+    /* Power the third IMU rail, keep its unused SPI1 CS inactive. */
+    HAL_GPIO_WritePin(GPIOI, GPIO_PIN_9 | GPIO_PIN_11, GPIO_PIN_SET);
+    GPIO_InitStruct.Pin = GPIO_PIN_9 | GPIO_PIN_11;
+    HAL_GPIO_Init(GPIOI, &GPIO_InitStruct);
     /* Power IMU1, IMU2 and internal sensors before bus probing. */
     GPIO_InitStruct.Pin = GPIO_PIN_4;
     HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
@@ -212,8 +219,11 @@ static void EnableSensorPower(void)
     GPIO_InitStruct.Pin = GPIO_PIN_7;
     HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
     HAL_GPIO_WritePin(GPIOE, GPIO_PIN_7, GPIO_PIN_SET);
+    /* Cold-start the shared U7/U8 rail, including on a warm FMU reboot. */
+    HAL_GPIO_WritePin(GPIOG, GPIO_PIN_8, GPIO_PIN_RESET);
     GPIO_InitStruct.Pin = GPIO_PIN_8;
     HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+    for (volatile uint32_t i = 0; i < 4000000; ++i) { __NOP(); }
     HAL_GPIO_WritePin(GPIOG, GPIO_PIN_8, GPIO_PIN_SET);
     /* SD card supply and both active-low peripheral 5 V enables. */
     GPIO_InitStruct.Pin = GPIO_PIN_13;
@@ -222,11 +232,6 @@ static void EnableSensorPower(void)
     GPIO_InitStruct.Pin = GPIO_PIN_4 | GPIO_PIN_10;
     HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
     HAL_GPIO_WritePin(GPIOG, GPIO_PIN_4 | GPIO_PIN_10, GPIO_PIN_RESET);
-    /* PWM output level is selected at 3.3 V during bring-up. */
-    GPIO_InitStruct.Pin = GPIO_PIN_6;
-    HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
-    HAL_GPIO_WritePin(GPIOG, GPIO_PIN_6, GPIO_PIN_RESET);
-
     /* Power rail stabilization delay - 100ms at 480MHz */
     for (volatile uint32_t i = 0; i < 24000000; i++) {
         __NOP();
@@ -244,20 +249,8 @@ void bsp_early_initialize(void)
     memset(&hspi3, 0, sizeof(hspi3));
     memset(&hspi5, 0, sizeof(hspi5));
 
-    /* init system heap */
-    // Ensure 4-byte alignment
-    rt_ubase_t heap_start = (rt_ubase_t)SYSTEM_FREE_MEM_BEGIN;
-    if (heap_start & 0x03) {
-        heap_start = (heap_start + 4) & ~0x03;
-    }
-
-    // [Fix] Ensure heap starts AFTER the stack, not just after BSS
-    extern int _estack;
-    if (heap_start < (rt_ubase_t)&_estack) {
-        heap_start = (rt_ubase_t)&_estack;
-    }
-
-    rt_system_heap_init((void*)heap_start, (void*)SYSTEM_FREE_MEM_END);
+    /* The linker reserves stack and SD/UART DMA storage below the heap. */
+    rt_system_heap_init((void*)SYSTEM_FREE_MEM_BEGIN, (void*)SYSTEM_FREE_MEM_END);
 
     /* HAL library initialization */
     HAL_Init();
@@ -284,19 +277,25 @@ void bsp_early_initialize(void)
     /* early debug info */
     console_println("FMT Droneer X6 Booting...");
 
+    /* Active-low green stays off until the end of BSP startup. */
+    GPIO_InitTypeDef green = { .Pin = GPIO_PIN_4, .Mode = GPIO_MODE_OUTPUT_OD,
+                               .Pull = GPIO_NOPULL, .Speed = GPIO_SPEED_FREQ_LOW };
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_4, GPIO_PIN_SET);
+    HAL_GPIO_Init(GPIOE, &green);
+
     /* Enable sensor power BEFORE initializing SPI */
     EnableSensorPower();
 
+    extern void x6_bus_check(void);
+    x6_bus_check();
     /* i2c driver init */
     RT_CHECK(drv_i2c_init());
 
     /* spi driver init */
     RT_CHECK(drv_spi_init());
 
-    /* pwm driver init */
     RT_CHECK(drv_pwm_init());
 
-    /* can driver init */
     RT_CHECK(drv_fdcan_init());
 
     /* system statistic module */
@@ -304,13 +303,264 @@ void bsp_early_initialize(void)
 }
 
 /* this function will be called after rtos start, which is in thread context */
+/* Keep a bounded report available after USB enumeration. */
+static struct {
+    const char* name;
+    int result;
+    rt_uint32_t free_heap;
+} stages[32];
+static unsigned stage_count;
+
+static int record(const char* name, int result)
+{
+    rt_uint32_t total, used, peak;
+    rt_memory_info(&total, &used, &peak);
+    if (stage_count < sizeof(stages) / sizeof(stages[0])) {
+        stages[stage_count].name = name;
+        stages[stage_count].result = result;
+        stages[stage_count++].free_heap = total - used;
+    }
+    console_printf("[X6] %s rc=%d free=%u\n", name, result, total - used);
+    if (result != 0) {
+        led_force_red();
+    }
+    return result;
+}
+
+/* Sample zero is a dummy read. Only subsequent samples qualify the ID.
+ * Never retry device registration after a partial driver initialization. */
+static struct {
+    rt_err_t rc;
+    uint8_t id;
+} icm_probe[2][4];
+static unsigned icm_reads[2];
+
+#if !defined(FMT_USING_SIH) && !defined(FMT_USING_HIL)
+static rt_err_t init_imu(unsigned slot)
+{
+    const char* name = slot ? "spi3_dev1" : "spi2_dev1";
+    rt_device_t spi = rt_device_find(name);
+    if (!spi)
+        return -RT_ERROR;
+
+    struct rt_spi_configuration cfg = {
+        .data_width = 8, .mode = RT_SPI_MODE_3 | RT_SPI_MSB, .max_hz = 2000000
+    };
+    RT_TRY(rt_spi_configure((struct rt_spi_device*)spi, &cfg));
+    RT_TRY(rt_device_open(spi, RT_DEVICE_OFLAG_RDWR));
+    rt_err_t result = RT_ENOSYS;
+    for (unsigned i = 0; i < sizeof(icm_probe[slot]) / sizeof(icm_probe[slot][0]); i++) {
+        if (i)
+            rt_thread_mdelay(10);
+        icm_probe[slot][i].rc = spi_read_reg8(spi, 0x72, &icm_probe[slot][i].id);
+        icm_reads[slot]++;
+        result = icm_probe[slot][i].rc;
+        if (result == RT_EOK) {
+            if (i && icm_probe[slot][i].id == 0xe9)
+                break;
+            result = RT_ENOSYS;
+        }
+    }
+    RT_TRY(rt_device_close(spi));
+    if (result != RT_EOK)
+        return result;
+
+    /* The stock driver independently verifies WHO_AM_I before writing. */
+    return drv_icm45686_init(name, slot ? "gyro1" : "gyro0", slot ? "accel1" : "accel0", slot);
+}
+#endif
+
+static uint32_t sd_error, sd_blocks;
+static int mount_errno;
+
+static uint8_t fram_id[9];
+static int fram_probe_rc;
+static struct {
+    uint8_t id, version;
+    int rc;
+    int pressure, temp_centi;
+} bars[2];
+
+/* Separate a bus failure from a part mismatch. Read-only startup probes. */
+static int probe_fram(void)
+{
+    rt_device_t dev = rt_device_find("spi5_dev1");
+    if (!dev)
+        return -RT_ERROR;
+    struct rt_spi_configuration cfg = {
+        .data_width = 8, .mode = RT_SPI_MODE_3 | RT_SPI_MSB, .max_hz = 2000000
+    };
+    RT_TRY(rt_spi_configure((struct rt_spi_device*)dev, &cfg));
+    RT_TRY(rt_device_open(dev, RT_DEVICE_OFLAG_RDWR));
+    for (int i = 0; i < 3; ++i) {
+        fram_probe_rc = spi_read_multi_reg8(dev, 0x9f, fram_id, sizeof(fram_id));
+        if (i && !fram_probe_rc && fram_id[0] != 0 && fram_id[0] != 0xff)
+            break;
+        rt_thread_mdelay(2);
+    }
+    RT_TRY(rt_device_close(dev));
+    return fram_probe_rc;
+}
+
+static int probe_baro(unsigned index, const char* bus, const char* name)
+{
+    rt_device_t dev = rt_device_find(bus);
+    if (!dev)
+        return -RT_ERROR;
+    RT_TRY(rt_device_open(dev, RT_DEVICE_OFLAG_RDWR));
+    uint8_t dummy;
+    for (int i = 0; i < 4; ++i) {
+        bars[index].rc = i2c_read_reg(dev, 0x0c, &bars[index].id);
+        if (!bars[index].rc) {
+            i2c_read_reg(dev, 0, &dummy);
+            bars[index].rc = i2c_read_reg(dev, 0xd3, &bars[index].version);
+            i2c_read_reg(dev, 0, &dummy);
+            if (!bars[index].rc && bars[index].id == 0x63)
+                break;
+        }
+        rt_thread_mdelay(5);
+    }
+    RT_TRY(rt_device_close(dev));
+    if (bars[index].rc)
+        return bars[index].rc;
+    if (bars[index].id != 0x63)
+        return RT_ENOSYS;
+    return drv_icp201xx_init(bus, name);
+}
+
+/* FIR startup transient: discard at least 14 pressure samples per part.
+ * Each successful report drains one or more FIFO packets. Poll both buses
+ * in parallel so the other FIFO cannot overflow while waiting for the first. */
+static void settle_barometers(int result[2])
+{
+    static const char* const names[] = { "barometer", "baro2" };
+    rt_device_t dev[2] = { RT_NULL, RT_NULL };
+    unsigned discard[2] = { 14, 14 };
+    unsigned pending = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        if (result[i] != RT_EOK)
+            continue;
+        dev[i] = rt_device_find(names[i]);
+        if (!dev[i] || rt_device_open(dev[i], RT_DEVICE_OFLAG_RDONLY) != RT_EOK) {
+            result[i] = -RT_ERROR;
+            dev[i] = RT_NULL;
+            continue;
+        }
+        result[i] = -RT_ETIMEOUT;
+        pending++;
+    }
+
+    uint32_t start = systime_now_ms();
+    while (pending && systime_now_ms() - start < 1500U) {
+        rt_thread_mdelay(5);
+        for (unsigned i = 0; i < 2; i++) {
+            baro_report_t report;
+            if (!dev[i] || result[i] == RT_EOK)
+                continue;
+            if (rt_device_read(dev[i], BARO_RD_REPORT, &report, sizeof(report)) != sizeof(report))
+                continue;
+            if (discard[i]) {
+                discard[i]--;
+                continue;
+            }
+            if (report.pressure_Pa > 30000 && report.pressure_Pa < 120000) {
+                bars[i].pressure = (int)report.pressure_Pa;
+                bars[i].temp_centi = (int)(report.temperature_deg * 100);
+                result[i] = RT_EOK;
+                pending--;
+            }
+        }
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        if (dev[i])
+            rt_device_close(dev[i]);
+        record(i ? "baro1 settled" : "baro0 settled", result[i]);
+    }
+}
+
+static int x6_diag(int argc, char** argv)
+{
+#ifdef FMT_X6_AUTO_IO
+    extern void x6_io_report(void);
+    x6_io_report();
+#else
+    console_printf("Droneer X6 ICM45686 WHO_AM_I expected=0xe9\n");
+#endif
+    console_printf("IMU centiC %d %d (-9999 stale) heater enable=%d\n", x6_temp_centi(0), x6_temp_centi(1), PARAM_GET_UINT8(X6_HEAT, X6_HEAT_EN));
+    for (unsigned slot = 0; slot < 2; slot++) {
+        for (unsigned i = 0; i < icm_reads[slot]; i++) {
+            if (icm_probe[slot][i].rc == RT_EOK)
+                console_printf("SPI%u %s %u id=0x%02x\n", slot + 2, i ? "probe" : "warmup", i,
+                               (unsigned)icm_probe[slot][i].id);
+            else
+                console_printf("SPI%u read %u error=%d\n", slot + 2, i, (int)icm_probe[slot][i].rc);
+        }
+    }
+    extern int x6_ack[6];
+    extern unsigned x6_pull;
+    console_printf("GPIO D1D0=%x PG8=%u ACK 20/50/63/64/76/77=%d %d %d %d %d %d\n",
+        x6_pull, (GPIOG->IDR>>8)&1U, x6_ack[0], x6_ack[1], x6_ack[2], x6_ack[3], x6_ack[4], x6_ack[5]);
+    extern unsigned sd_idle[2], sd_fail_cmd[2], sd_busy_ms, x6_i2c4_fault[2];
+    console_printf("D1D0=%x,%x cmds=%u,%u busy=%u i2c4=%x,%x\n", sd_idle[0], sd_idle[1],
+        sd_fail_cmd[0], sd_fail_cmd[1], sd_busy_ms, x6_i2c4_fault[0], x6_i2c4_fault[1]);
+    console_printf("SD cmd=%u sta=%x PC13=%u CMD=%u D0123=%u%u%u%u clk=%x\n",
+        SDMMC2->CMD & 63U, SDMMC2->STA, (GPIOC->IDR>>13)&1U, (GPIOD->IDR>>7)&1U,
+        (GPIOB->IDR>>14)&1U, (GPIOB->IDR>>15)&1U, (GPIOG->IDR>>11)&1U,
+        (GPIOB->IDR>>4)&1U, SDMMC2->CLKCR);
+    console_printf("SD HAL=0x%08x blocks=%u mount_errno=%d\n", (unsigned)sd_error, (unsigned)sd_blocks, mount_errno);
+    console_printf("FRAM RDID rc=%d", fram_probe_rc);
+    for (unsigned i = 0; i < sizeof(fram_id); ++i)
+        console_printf(" %02x", (unsigned)fram_id[i]);
+    console_printf("\n");
+    for (unsigned i = 0; i < 2; ++i)
+        console_printf("baro%u probe=%d id=%02x ver=%02x Pa=%d centiC=%d\n",
+                       i, bars[i].rc, (unsigned)bars[i].id, (unsigned)bars[i].version,
+                       bars[i].pressure, bars[i].temp_centi);
+    for (unsigned i = 0; i < stage_count; i++) {
+        console_printf("%s rc=%d free=%u\n", stages[i].name, stages[i].result, stages[i].free_heap);
+    }
+    return 0;
+}
+MSH_CMD_EXPORT(x6_diag, Show Droneer X6 startup results);
+
+static int read_first_sector(rt_device_t dev)
+{
+    if (!dev)
+        return -RT_ERROR;
+    static uint32_t sector[512 / sizeof(uint32_t)];
+    RT_TRY(rt_device_open(dev, RT_DEVICE_OFLAG_RDONLY));
+    rt_size_t count = rt_device_read(dev, 0, sector, 1);
+    RT_TRY(rt_device_close(dev));
+    return count == 1 ? RT_EOK : -RT_EIO;
+}
+
+static void storage_init(void)
+{
+    int fs = record("DFS", file_manager_init(mnt_table_empty));
+    if (record("SD register", drv_sdio_init()) == RT_EOK) {
+        rt_device_t sd = rt_device_find("sd0");
+        if (record("SD init", sd ? rt_device_init(sd) : -RT_ERROR) == RT_EOK) {
+            SD_HandleTypeDef* handle = sd->user_data;
+            sd_blocks = handle->SdCard.LogBlockNbr;
+            if (record("SD read LBA0", read_first_sector(sd)) == RT_EOK && fs == FMT_EOK) {
+                int rc = dfs_mount("sd0", "/", "elm", 0, RT_NULL);
+                if (rc)
+                    mount_errno = rt_get_errno();
+                record("SD FAT mount", rc);
+            }
+        }
+        if (sd)
+            sd_error = HAL_SD_GetError((SD_HandleTypeDef*)sd->user_data);
+    }
+    if (record("SPI5 probe", probe_fram()) == RT_EOK &&
+        record("FRAM", drv_ramtron_init("spi5_dev1")) == RT_EOK)
+        record("FRAM read", read_first_sector(rt_device_find("mtdblk0")));
+}
+
 void bsp_initialize(void)
 {
     /* system time module init */
     FMT_CHECK(systime_init());
-
-    /* start recording boot log */
-    FMT_CHECK(boot_log_init());
 
     /* init uMCN */
     FMT_CHECK(mcn_init());
@@ -318,40 +568,21 @@ void bsp_initialize(void)
     /* create workqueue */
     FMT_CHECK(workqueue_manager_init());
 
-    /* init storage devices */
-    RT_CHECK(drv_sdio_init());
-
-    RT_CHECK(drv_ramtron_init("spi5_dev1"));
-
-    /* Check SD card status to prevent crash in file_manager_init */
-    rt_device_t sd0 = rt_device_find("sd0");
-    rt_err_t sd_stat = RT_ERROR;
-
-    if (sd0) {
-        sd_stat = rt_device_init(sd0);
-        if (sd_stat != RT_EOK) {
-            console_println("Info: SD card not detected or init failed");
-        }
-    }
-
-    /* Init file system */
-    if (sd_stat == RT_EOK) {
-        FMT_CHECK(file_manager_init(mnt_table));
-    } else {
-        FMT_CHECK(file_manager_init(mnt_table_empty));
-    }
+    record("USB CDC", drv_usb_cdc_init());
+    storage_init();
+#ifdef FMT_X6_AUTO_IO
+    extern void x6_io_startup(void);
+    x6_io_startup();  /* exclusive USART6 access before FMTIO/DMA opens it */
+#endif
 
     /* init parameter system */
-    FMT_CHECK(param_init());
+    FMT_CHECK(record("parameters", param_init()));
 
     /* init mavproxy */
-    FMT_CHECK(mavproxy_init());
-
-    /* init usbd_cdc */
-    RT_CHECK(drv_usb_cdc_init());
+    FMT_CHECK(record("MAVProxy", mavproxy_init()));
 
     /* init ADC driver */
-    RT_CHECK(drv_adc_init());
+    record("ADC", drv_adc_init());
 
     /* allow some time for sensors to power up */
     rt_thread_mdelay(100);
@@ -365,26 +596,20 @@ void bsp_initialize(void)
     FMT_CHECK(advertise_sensor_optflow(0));
     FMT_CHECK(advertise_sensor_rangefinder(0));
 #else
-    /* Only physical IMU1 and IMU2 are selected; SPI1 IMU3 stays unused. */
-    RT_CHECK(drv_icm45686_init("spi2_dev1", "gyro0", "accel0", 0));
-    RT_CHECK(drv_icm45686_init("spi3_dev1", "gyro1", "accel1", 1));
-    RT_CHECK(drv_icp201xx_init("i2c4_dev2", "barometer"));
-    RT_CHECK(drv_rm3100_i2c_init("i2c4_dev1", "mag0", 0));
-    // RT_CHECK(drv_mtf_01_init("serial4"));
-    /* register sensor to sensor hub */
-    FMT_CHECK(register_sensor_imu("gyro0", "accel0", 0));
-    FMT_CHECK(register_sensor_imu("gyro1", "accel1", 1));
-    FMT_CHECK(register_sensor_barometer("barometer"));
-    FMT_CHECK(register_sensor_mag("mag0", 0));
-    if (strcmp(STR(VEHICLE_TYPE), "Fixwing") == 0 || strcmp(STR(VEHICLE_TYPE), "VTOL") == 0) {
-        if (drv_ms4525_init("i2c2_dev1", "airspeed") == RT_EOK) {
-            FMT_CHECK(register_sensor_airspeed("airspeed"));
-        } else {
-            printf("airspeed sensor init failed!\n");
-        }
-    }
-
-    /* Heater PB10 needs an ICM45686 temperature callback before enabling. */
+    if (record("ICM45686 SPI2", init_imu(0)) == RT_EOK)
+        record("IMU0 hub", register_sensor_imu("gyro0", "accel0", 0));
+    if (record("ICM45686 SPI3", init_imu(1)) == RT_EOK)
+        record("IMU1 hub", register_sensor_imu("gyro1", "accel1", 1));
+    int baro_rc[2];
+    baro_rc[0] = record("ICP201xx I2C4 0x63", probe_baro(0, "i2c4_dev2", "barometer"));
+    if (baro_rc[0] != RT_EOK && bars[0].id != 0x63)
+        baro_rc[0] = record("ICP201xx I2C4 0x64", probe_baro(0, "baro_alt", "barometer"));
+    baro_rc[1] = record("ICP201xx I2C2 0x63", probe_baro(1, "i2c2_baro", "baro2"));
+    settle_barometers(baro_rc);
+    if (baro_rc[0] == RT_EOK || baro_rc[1] == RT_EOK)
+        record("baro hub", register_sensor_barometer(baro_rc[0] == RT_EOK ? "barometer" : "baro2"));
+    if (record("RM3100", drv_rm3100_i2c_init("i2c4_dev1", "mag0", 0)) == RT_EOK)
+        record("mag hub", register_sensor_mag("mag0", 0));
 #endif
 
     /* init finsh */
@@ -396,11 +621,7 @@ void bsp_initialize(void)
 
 void bsp_post_initialize(void)
 {
-    if (bsp_parse_toml_sysconfig(toml_parse_config_file(SYS_CONFIG_FILE)) != FMT_EOK) {
-        /* use default system configuration */
-        printf("Default configuration loaded.\n");
-        FMT_CHECK(bsp_parse_toml_sysconfig(toml_parse_config_string(default_conf)));
-    }
+    FMT_CHECK(record("built-in config", bsp_parse_toml_sysconfig(toml_parse_config_string(default_conf))));
 
     /* init gnss */
     FMT_CHECK(gnss_init());
@@ -417,7 +638,7 @@ void bsp_post_initialize(void)
     /* init mission data */
     FMT_CHECK(mission_data_init());
 
-    /* init actuator */
+    /* Map control outputs to FMU AUX. */
     FMT_CHECK(actuator_init());
 
     /* start device message queue work */
@@ -426,17 +647,12 @@ void bsp_post_initialize(void)
     /* init led control */
     FMT_CHECK(led_control_init());
 
-    /* ADC inputs monitor rails, not battery voltage/current. Battery PMU
-       requires the actual Droneer power module transport and calibration. */
-
-    /* show system information */
     bsp_show_information();
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_4, GPIO_PIN_RESET);
+    record("heater", x6_heater_init());
+    record("BSP ready", 0);
+    x6_diag(0, NULL);
 
-    /* execute init script */
-    msh_exec_script(SYS_INIT_SCRIPT, strlen(SYS_INIT_SCRIPT));
-
-    /* dump boot log to file */
-    boot_log_dump();
 }
 
 /**

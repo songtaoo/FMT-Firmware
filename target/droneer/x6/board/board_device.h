@@ -20,8 +20,8 @@
 // Device Name
 #define FMTIO_DEVICE_NAME "serial5"
 
-#define SPI2_SPEED_HZ     16000000
-#define SPI3_SPEED_HZ     16000000
+#define SPI2_SPEED_HZ     8000000
+#define SPI3_SPEED_HZ     10000000
 #define SPI5_SPEED_HZ     8000000
 
 #endif

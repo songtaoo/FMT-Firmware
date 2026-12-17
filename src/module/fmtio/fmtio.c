@@ -39,6 +39,24 @@ typedef struct {
     uint16_t rc_chan_val[FMTIO_RC_CHANNEL_NUM];
 } rc_data_t;
 
+#ifdef FMT_X6_MAIN_TEST
+#include <string.h>
+static volatile uint32_t hello_count;
+
+bool fmtio_test_link(void)
+{
+    uint32_t before = hello_count;
+    if (send_io_cmd(IO_CODE_DBG_TEXT, "hello", 5) != FMT_EOK)
+        return false;
+    for (int i = 0; i < 30; ++i) {
+        systime_msleep(10);
+        if (hello_count != before)
+            return true;
+    }
+    return false;
+}
+#endif
+
 static struct IOPacket io_tx_pkt;
 static struct IOPacket io_rx_pkt;
 static struct IOPacket* io_tx_pkt_ptr = &io_tx_pkt;
@@ -152,6 +170,11 @@ static fmt_err_t local_rx_handler(struct IOPacket* pkt)
     } break;
 
     case IO_CODE_DBG_TEXT: {
+#ifdef FMT_X6_MAIN_TEST
+        static const char reply[] = "Hello, this is FMT IO!\n";
+        if (pkt->len == sizeof(reply) - 1 && !memcmp(pkt->data, reply, sizeof(reply) - 1))
+            ++hello_count;
+#endif
         console_printf("[IO]:");
         console_write((char*)pkt->data, pkt->len);
     } break;

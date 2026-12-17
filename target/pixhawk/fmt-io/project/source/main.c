@@ -64,6 +64,9 @@ int main(void)
 
     while (1) {
         interface_listen();
+#ifdef FMT_IO_DRONEER_X6
+        interface_check_failsafe();
+#endif
 
         if (sync_finish()) {
             /* Normal: blue blinking, red off */
